@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#0b1220">
+<title>Pong Auto Score</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#0b1220;color:#e8eefc;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow:hidden}
+#app{display:flex;flex-direction:column;height:100%;padding:env(safe-area-inset-top) 8px env(safe-area-inset-bottom)}
+#board{flex:1;display:flex;gap:8px;padding-top:8px;min-height:0}
+.side{flex:1;border-radius:18px;background:#131c31;display:flex;flex-direction:column;align-items:center;justify-content:center;position:relative;transition:background .25s;user-select:none}
+.side.flash{background:#1f7a4d}
+.name{font-size:18px;font-weight:600;opacity:.9}
+.games{font-size:14px;opacity:.6;margin-top:2px}
+.score{font-size:clamp(90px,30vw,280px);font-weight:800;line-height:1;font-variant-numeric:tabular-nums;cursor:pointer}
+.srv{font-size:13px;font-weight:700;color:#ffd166;visibility:hidden;margin-top:4px}
+.srv.on{visibility:visible}
+.adj{position:absolute;bottom:10px;display:flex;gap:10px}
+.adj button{width:46px;height:40px;font-size:22px}
+.tag{position:absolute;top:8px;left:12px;font-size:12px;opacity:.45}
+#status{display:flex;align-items:center;gap:8px;padding:8px 4px;font-size:13px;min-height:40px}
+#meter{width:70px;height:8px;background:#222c44;border-radius:4px;overflow:hidden;flex:none}
+#meterFill{height:100%;width:0;background:#4cc9f0}
+#trace{display:flex;gap:4px;flex-wrap:nowrap;overflow:hidden}
+.pill{font-size:11px;padding:2px 6px;border-radius:8px;background:#2a3655}
+.pill.L{background:#3a86ff}.pill.R{background:#ef476f}.pill.X{background:#555}
+#msg{margin-left:auto;opacity:.8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#bar{display:flex;gap:8px;padding-bottom:8px}
+button{background:#22304f;color:#e8eefc;border:0;border-radius:12px;font-size:15px;font-weight:600;padding:12px 8px;cursor:pointer}
+button:active{transform:scale(.97)}
+#bar button{flex:1}
+#btnMic.on{background:#1f7a4d}
+.overlay{position:fixed;inset:0;background:rgba(5,9,18,.92);display:none;align-items:center;justify-content:center;padding:20px;z-index:10}
+.overlay.show{display:flex}
+.card{background:#131c31;border-radius:18px;padding:20px;max-width:420px;width:100%;max-height:90vh;overflow:auto}
+.card h2{margin:0 0 10px;font-size:20px}
+.card p{margin:8px 0;line-height:1.45;opacity:.9;font-size:15px}
+.big{font-size:54px;font-weight:800;text-align:center;margin:12px 0}
+.row{display:flex;gap:8px;margin-top:12px}
+.row button{flex:1}
+label{display:block;margin:12px 0 4px;font-size:14px;opacity:.85}
+input[type=range]{width:100%}
+input[type=text]{width:100%;padding:10px;border-radius:10px;border:0;background:#22304f;color:#e8eefc;font-size:15px}
+.chk{display:flex;align-items:center;gap:8px;margin-top:12px}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="board">
+    <div class="side" id="sideL">
+      <div class="tag">LEFT</div>
+      <div class="name" id="nameL"></div>
+      <div class="games" id="gamesL"></div>
+      <div class="score" id="scoreL">0</div>
+      <div class="srv" id="srvL">● SERVE</div>
+      <div class="adj"><button data-side="L" data-d="-1">−</button><button data-side="L" data-d="1">+</button></div>
+    </div>
+    <div class="side" id="sideR">
+      <div class="tag">RIGHT</div>
+      <div class="name" id="nameR"></div>
+      <div class="games" id="gamesR"></div>
+      <div class="score" id="scoreR">0</div>
+      <div class="srv" id="srvR">● SERVE</div>
+      <div class="adj"><button data-side="R" data-d="-1">−</button><button data-side="R" data-d="1">+</button></div>
+    </div>
+  </div>
+  <div id="status">
+    <div id="meter"><div id="meterFill"></div></div>
+    <div id="trace"></div>
+    <div id="msg">Tap Listen to start</div>
+  </div>
+  <div id="bar">
+    <button id="btnMic">🎤 Listen</button>
+    <button id="btnUndo">↶ Undo</button>
+    <button id="btnCal">Calibrate</button>
+    <button id="btnSet">⚙</button>
+  </div>
+</div>
+
+<!-- Calibration -->
+<div class="overlay" id="calOv"><div class="card">
+  <h2 id="calTitle">Calibrate</h2>
+  <p id="calText"></p>
+  <div class="big" id="calCount">0 / 6</div>
+  <div class="row"><button id="calSkip">Skip</button><button id="calCancel">Cancel</button></div>
+</div></div>
+
+<!-- Settings -->
+<div class="overlay" id="setOv"><div class="card">
+  <h2>Settings</h2>
+  <label>Left player name</label><input type="text" id="inNameL">
+  <label>Right player name</label><input type="text" id="inNameR">
+  <label>Sensitivity: <span id="vSens"></span></label><input type="range" id="inSens" min="1" max="10" step="1">
+  <label>Silence to end a rally: <span id="vSil"></span>s</label><input type="range" id="inSil" min="0.6" max="2.5" step="0.1">
+  <label>Pause after a point: <span id="vLock"></span>s</label><input type="range" id="inLock" min="0.5" max="5" step="0.5">
+  <div class="chk"><input type="checkbox" id="inAuto"><span>Automatic scoring</span></div>
+  <div class="chk"><input type="checkbox" id="inVoice"><span>Announce score by voice</span></div>
+  <div class="row"><button id="btnFirst">First server: Left</button></div>
+  <div class="row"><button id="btnSwap">Switch ends</button><button id="btnReset">New match</button></div>
+  <div class="row"><button id="setClose">Done</button></div>
+</div></div>
+
+<script>
+// ---------- storage ----------
+function load(k){try{return JSON.parse(localStorage.getItem('pas_'+k))}catch(e){return null}}
+function save(k,v){try{localStorage.setItem('pas_'+k,JSON.stringify(v))}catch(e){}}
+
+const cfg = Object.assign({sens:5, silence:1.2, lockout:2, voice:true, auto:true}, load('cfg')||{});
+let calData = load('cal'); // {L:[[f..]..], R:[..], X:[..]}
+let model = null;
+
+// ---------- match state ----------
+// players[0], players[1]; left = index of player on LEFT side
+let M = load('match') || {players:[{name:'Player 1',score:0,games:0},{name:'Player 2',score:0,games:0}], left:0, firstServer:0, game:0};
+let history = [];
+const $ = id => document.getElementById(id);
+const pIdx = side => side==='L' ? M.left : 1-M.left;
+
+function serverIdx(){
+  const a=M.players[0].score, b=M.players[1].score, t=a+b;
+  const start = M.firstServer ^ (M.game%2);
+  const flips = (a>=10 && b>=10) ? (10 + (t-20)) : Math.floor(t/2);
+  return flips%2===0 ? start : 1-start;
+}
+function render(){
+  ['L','R'].forEach(s=>{
+    const p=M.players[pIdx(s)];
+    $('name'+s).textContent=p.name;
+    $('games'+s).textContent='Games: '+p.games;
+    $('score'+s).textContent=p.score;
+    $('srv'+s).classList.toggle('on', serverIdx()===pIdx(s));
+  });
+  save('match',M);
+}
+function snapshot(){history.push(JSON.stringify(M)); if(history.length>100)history.shift();}
+function flash(side){const el=$('side'+side);el.classList.add('flash');setTimeout(()=>el.classList.remove('flash'),700);}
+
+function award(side, auto){
+  snapshot();
+  const i=pIdx(side), me=M.players[i], op=M.players[1-i];
+  me.score++;
+  flash(side);
+  let text;
+  if(me.score>=11 && me.score-op.score>=2){
+    me.games++;
+    text = me.name+' wins the game. Games '+M.players[M.left].games+' to '+M.players[1-M.left].games+'. Switch ends.';
+    M.players[0].score=0; M.players[1].score=0; M.game++; M.left=1-M.left;
+    setMsg(me.name+' wins game!');
+  } else {
+    const s=serverIdx();
+    text = M.players[s].score+' '+M.players[1-s].score;
+    setMsg((auto?'Auto: ':'')+'point '+me.name);
+  }
+  render(); speak(text);
+}
+function adjust(side,d){
+  if(d>0){award(side,false);return;}
+  const p=M.players[pIdx(side)]; if(p.score<=0)return;
+  snapshot(); p.score--; render();
+}
+function undo(){ if(!history.length)return; M=JSON.parse(history.pop()); render(); setMsg('Undone'); }
+function speak(t){
+  if(!cfg.voice||!window.speechSynthesis)return;
+  try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.rate=1.05;speechSynthesis.speak(u);}catch(e){}
+}
+function setMsg(t){$('msg').textContent=t;}
+
+// ---------- audio ----------
+let ac=null, an=null, freqBuf=null, floor=1e-6, lastOnset=0, pending=null, level=0, stream=null, wake=null;
+let listening=false;
+
+async function startMic(){
+  if(ac){ if(ac.state==='suspended') await ac.resume(); listening=true; return true; }
+  try{
+    stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+  }catch(e){ setMsg('Mic blocked. Open over https and allow the microphone.'); return false; }
+  ac = new (window.AudioContext||window.webkitAudioContext)();
+  const src = ac.createMediaStreamSource(stream);
+  const hp = ac.createBiquadFilter(); hp.type='highpass'; hp.frequency.value=700;
+  an = ac.createAnalyser(); an.fftSize=1024; an.smoothingTimeConstant=0;
+  freqBuf = new Float32Array(an.frequencyBinCount);
+  const proc = ac.createScriptProcessor(512,1,1);
+  const mute = ac.createGain(); mute.gain.value=0;
+  src.connect(hp); hp.connect(proc); proc.connect(mute); mute.connect(ac.destination);
+  src.connect(an);
+  proc.onaudioprocess = onAudio;
+  listening=true;
+  try{ if(navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); }catch(e){}
+  requestAnimationFrame(drawMeter);
+  return true;
+}
+function drawMeter(){
+  const db = 10*Math.log10(level+1e-12);
+  $('meterFill').style.width = Math.max(0,Math.min(100,(db+80)*1.6))+'%';
+  requestAnimationFrame(drawMeter);
+}
+function onAudio(e){
+  const d=e.inputBuffer.getChannelData(0); let s=0;
+  for(let i=0;i<d.length;i++) s+=d[i]*d[i];
+  const en=s/d.length; level=en;
+  if(!listening) return;
+  const now=performance.now();
+  if(pending){ pending.en=Math.max(pending.en,en); finishOnset(pending); pending=null; return; }
+  const k = 40/cfg.sens; // sens 5 -> 8x (~9 dB) above background
+  if(en>floor*k && en>2e-7 && now-lastOnset>90){ lastOnset=now; pending={t:now,en:en}; }
+  else { floor = en<floor ? floor*0.8+en*0.2 : floor*0.995+en*0.005; }
+}
+function features(o){
+  an.getFloatFrequencyData(freqBuf);
+  const binHz=ac.sampleRate/an.fftSize; let num=0,den=0,lo=1e-12,hi=1e-12;
+  for(let i=1;i<freqBuf.length;i++){
+    const f=i*binHz; if(f<200||f>12000)continue;
+    const p=Math.pow(10,freqBuf[i]/10); num+=f*p; den+=p;
+    if(f>=500&&f<3000)lo+=p; else if(f>=3000&&f<9000)hi+=p;
+  }
+  return [10*Math.log10(o.en+1e-12), den?num/den/1000:0, 10*Math.log10(hi/lo)];
+}
+function finishOnset(o){
+  const f=features(o);
+  if(cal.active){ calAdd(f); return; }
+  const c=classify(f);
+  addPill(c||'?');
+  if(c) handleEvent(c);
+}
+
+// ---------- classification (nearest centroid) ----------
+function buildModel(){
+  model=null; if(!calData||!calData.L||!calData.R||calData.L.length<3||calData.R.length<3)return;
+  const classes={}, minStd=[1.5,0.15,1.0], sq=[0,0,0]; let n=0;
+  for(const c of ['L','R','X']){
+    const arr=calData[c]; if(!arr||arr.length<3)continue;
+    const m=[0,1,2].map(j=>arr.reduce((a,v)=>a+v[j],0)/arr.length);
+    classes[c]=m;
+    arr.forEach(v=>{for(let j=0;j<3;j++)sq[j]+=(v[j]-m[j])**2;}); n+=arr.length;
+  }
+  const std=sq.map((v,j)=>Math.max(minStd[j],Math.sqrt(v/Math.max(1,n-1))));
+  model={classes,std};
+}
+function classify(f){
+  if(!model)return null; let best=null,bd=1e9;
+  for(const c in model.classes){
+    const m=model.classes[c]; let d=0;
+    for(let j=0;j<3;j++) d+=((f[j]-m[j])/model.std[j])**2;
+    if(d<bd){bd=d;best=c;}
+  }
+  return bd>40 ? 'X' : best; // far from everything = ignore
+}
+
+// ---------- rally logic ----------
+// Point goes to the opposite side of the LAST table bounce once the table goes quiet.
+let rally=[], rallyTimer=null, lockUntil=0;
+function handleEvent(c){
+  if(c==='X'||!cfg.auto) return;
+  if(performance.now()<lockUntil) return;
+  rally.push(c);
+  clearTimeout(rallyTimer);
+  rallyTimer=setTimeout(endRally, cfg.silence*1000);
+}
+function endRally(){
+  const r=rally; rally=[];
+  if(r.length>=2 && r.includes('L') && r.includes('R')){
+    const last=r[r.length-1];
+    award(last==='L'?'R':'L', true);
+    lockUntil=performance.now()+cfg.lockout*1000;
+  }
+  setTimeout(()=>{$('trace').innerHTML='';},800);
+}
+function addPill(c){
+  const t=$('trace'), p=document.createElement('span');
+  p.className='pill '+c; p.textContent=c==='X'?'·':c;
+  t.appendChild(p); while(t.children.length>12)t.removeChild(t.firstChild);
+}
+
+// ---------- calibration ----------
+const cal={active:false,step:0,samples:{},need:6};
+const calSteps=[
+  {c:'L',t:'Bounce on LEFT',d:'Drop the ball on the LEFT half of the table 6 times (spread around the half, about 1 second apart).'},
+  {c:'R',t:'Bounce on RIGHT',d:'Now drop the ball on the RIGHT half 6 times.'},
+  {c:'X',t:'Other sounds (optional)',d:'Make 6 non table sounds: tap ball on a paddle, bounce on the floor. Helps the app ignore them. Tap Skip if you like.'}
+];
+async function calStart(){
+  if(!(await startMic()))return;
+  updateMicBtn();
+  cal.active=true; cal.step=0; cal.samples={L:[],R:[],X:[]};
+  calShow(); $('calOv').classList.add('show');
+}
+function calShow(){
+  const s=calSteps[cal.step];
+  $('calTitle').textContent=s.t; $('calText').innerHTML=s.d+'<br><br><small>Tip: lay the phone flat on the table near the net but on one half (about 20 to 40 cm from the net, near the sideline). Do not move it after calibrating.</small>';
+  $('calCount').textContent=cal.samples[s.c].length+' / '+cal.need;
+  $('calSkip').style.display = s.c==='X' ? '' : 'none';
+}
+function calAdd(f){
+  const s=calSteps[cal.step]; cal.samples[s.c].push(f);
+  $('calCount').textContent=cal.samples[s.c].length+' / '+cal.need;
+  if(cal.samples[s.c].length>=cal.need) setTimeout(calNext,400);
+}
+function calNext(){
+  cal.step++;
+  if(cal.step>=calSteps.length){ calFinish(); return; }
+  calShow();
+}
+function calFinish(){
+  cal.active=false; $('calOv').classList.remove('show');
+  calData={L:cal.samples.L,R:cal.samples.R,X:cal.samples.X.length>=3?cal.samples.X:undefined};
+  save('cal',calData); buildModel();
+  setMsg(model?'Calibrated. Ready to play.':'Calibration incomplete');
+}
+
+// ---------- UI wiring ----------
+function updateMicBtn(){ const b=$('btnMic'); b.classList.toggle('on',listening); b.textContent=listening?'🎤 Listening':'🎤 Listen'; }
+$('btnMic').onclick=async()=>{
+  if(listening){ listening=false; clearTimeout(rallyTimer); rally=[]; setMsg('Paused'); }
+  else if(await startMic()){ setMsg(model?'Listening...':'Listening. Calibrate first for auto scoring.'); }
+  updateMicBtn();
+};
+$('btnUndo').onclick=undo;
+$('btnCal').onclick=calStart;
+$('calSkip').onclick=calNext;
+$('calCancel').onclick=()=>{cal.active=false;$('calOv').classList.remove('show');};
+$('scoreL').onclick=()=>award('L',false);
+$('scoreR').onclick=()=>award('R',false);
+document.querySelectorAll('.adj button').forEach(b=>b.onclick=ev=>{ev.stopPropagation();adjust(b.dataset.side,+b.dataset.d);});
+
+function syncSettings(){
+  $('inNameL').value=M.players[M.left].name; $('inNameR').value=M.players[1-M.left].name;
+  $('inSens').value=cfg.sens; $('vSens').textContent=cfg.sens;
+  $('inSil').value=cfg.silence; $('vSil').textContent=cfg.silence;
+  $('inLock').value=cfg.lockout; $('vLock').textContent=cfg.lockout;
+  $('inAuto').checked=cfg.auto; $('inVoice').checked=cfg.voice;
+  $('btnFirst').textContent='First server: '+M.players[M.firstServer].name;
+}
+$('btnSet').onclick=()=>{syncSettings();$('setOv').classList.add('show');};
+$('setClose').onclick=()=>{
+  M.players[M.left].name=$('inNameL').value||'Player 1';
+  M.players[1-M.left].name=$('inNameR').value||'Player 2';
+  $('setOv').classList.remove('show'); render();
+};
+$('inSens').oninput=e=>{cfg.sens=+e.target.value;$('vSens').textContent=cfg.sens;save('cfg',cfg);};
+$('inSil').oninput=e=>{cfg.silence=+e.target.value;$('vSil').textContent=cfg.silence;save('cfg',cfg);};
+$('inLock').oninput=e=>{cfg.lockout=+e.target.value;$('vLock').textContent=cfg.lockout;save('cfg',cfg);};
+$('inAuto').onchange=e=>{cfg.auto=e.target.checked;save('cfg',cfg);};
+$('inVoice').onchange=e=>{cfg.voice=e.target.checked;save('cfg',cfg);};
+$('btnFirst').onclick=()=>{snapshot();M.firstServer=1-M.firstServer;syncSettings();render();};
+$('btnSwap').onclick=()=>{snapshot();M.left=1-M.left;syncSettings();render();};
+$('btnReset').onclick=()=>{snapshot();M.players.forEach(p=>{p.score=0;p.games=0;});M.game=0;render();setMsg('New match');};
+document.addEventListener('visibilitychange',async()=>{ if(document.visibilityState==='visible'&&listening&&navigator.wakeLock){try{wake=await navigator.wakeLock.request('screen');}catch(e){}} });
+
+buildModel(); render();
+if(!model) setMsg('Tap Calibrate first');
+</script>
+</body>
+</html>
