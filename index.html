@@ -23,6 +23,8 @@ html,body{margin:0;height:100%;background:#0b1220;color:#e8eefc;font-family:syst
 #status{display:flex;align-items:center;gap:8px;padding:8px 4px;font-size:13px;min-height:40px}
 #meter{width:70px;height:8px;background:#222c44;border-radius:4px;overflow:hidden;flex:none}
 #meterFill{height:100%;width:0;background:#4cc9f0}
+.meter2{width:70px;height:8px;background:#222c44;border-radius:4px;overflow:hidden}
+#vmeterFill{height:100%;width:0;background:#ffd166}
 #trace{display:flex;gap:4px;flex-wrap:nowrap;overflow:hidden}
 .pill{font-size:11px;padding:2px 6px;border-radius:8px;background:#2a3655}
 .pill.L{background:#3a86ff}.pill.R{background:#ef476f}.pill.X{background:#555}
@@ -67,7 +69,11 @@ input[type=text]{width:100%;padding:10px;border-radius:10px;border:0;background:
     </div>
   </div>
   <div id="status">
-    <div id="meter"><div id="meterFill"></div></div>
+    <div style="display:flex;flex-direction:column;gap:3px">
+      <div id="meter"><div id="meterFill"></div></div>
+      <div id="meter2" class="meter2"><div id="vmeterFill"></div></div>
+    </div>
+    <div id="vibInfo" style="font-size:11px;opacity:.6;white-space:nowrap">vib</div>
     <div id="trace"></div>
     <div id="msg">Tap Listen to start</div>
   </div>
@@ -95,6 +101,8 @@ input[type=text]{width:100%;padding:10px;border-radius:10px;border:0;background:
   <label>Sensitivity: <span id="vSens"></span></label><input type="range" id="inSens" min="1" max="10" step="1">
   <label>Silence to end a rally: <span id="vSil"></span>s</label><input type="range" id="inSil" min="0.6" max="2.5" step="0.1">
   <label>Pause after a point: <span id="vLock"></span>s</label><input type="range" id="inLock" min="0.5" max="5" step="0.5">
+  <label>Vibration sensitivity: <span id="vVib"></span></label><input type="range" id="inVib" min="1" max="10" step="1">
+  <div class="chk"><input type="checkbox" id="inVibOn"><span>Vibration filter (ignore floor bounces)</span></div>
   <div class="chk"><input type="checkbox" id="inAuto"><span>Automatic scoring</span></div>
   <div class="chk"><input type="checkbox" id="inVoice"><span>Announce score by voice</span></div>
   <div class="row"><button id="btnFirst">First server: Left</button></div>
@@ -107,7 +115,7 @@ input[type=text]{width:100%;padding:10px;border-radius:10px;border:0;background:
 function load(k){try{return JSON.parse(localStorage.getItem('pas_'+k))}catch(e){return null}}
 function save(k,v){try{localStorage.setItem('pas_'+k,JSON.stringify(v))}catch(e){}}
 
-const cfg = Object.assign({sens:5, silence:1.2, lockout:2, voice:true, auto:true}, load('cfg')||{});
+const cfg = Object.assign({sens:5, silence:1.2, lockout:2, voice:true, auto:true, vib:true, vibSens:5}, load('cfg')||{});
 let calData = load('cal'); // {L:[[f..]..], R:[..], X:[..]}
 let model = null;
 
@@ -171,7 +179,46 @@ function setMsg(t){$('msg').textContent=t;}
 let ac=null, an=null, freqBuf=null, floor=1e-6, lastOnset=0, pending=null, level=0, stream=null, wake=null;
 let listening=false;
 
+// ---------- vibration (motion sensor) ----------
+let mBuf=[], mFloor=0.02, lastA=null, mLevel=0, motionOK=false, motionStarted=false;
+async function startMotion(){
+  if(motionStarted) return;
+  try{
+    if(typeof DeviceMotionEvent!=='undefined' && typeof DeviceMotionEvent.requestPermission==='function'){
+      const r=await DeviceMotionEvent.requestPermission();
+      if(r!=='granted'){ setMsg('Motion access denied, vibration filter off'); return; }
+    }
+    window.addEventListener('devicemotion',onMotion);
+    motionStarted=true;
+  }catch(e){ setMsg('Motion sensor not available'); }
+}
+function onMotion(e){
+  const a=(e.acceleration && e.acceleration.x!=null) ? e.acceleration : e.accelerationIncludingGravity;
+  if(!a||a.x==null) return;
+  motionOK=true;
+  const t=performance.now();
+  let v=0;
+  if(lastA) v=Math.abs(a.x-lastA.x)+Math.abs(a.y-lastA.y)+Math.abs(a.z-lastA.z); // jolt between samples
+  lastA={x:a.x,y:a.y,z:a.z};
+  mBuf.push([t,v]); while(mBuf.length && t-mBuf[0][0]>2000) mBuf.shift();
+  mLevel=v;
+  mFloor = v<mFloor ? mFloor*0.9+v*0.1 : mFloor*0.995+v*0.005;
+}
+function motionPeak(t0,t1){ let m=0; for(const [t,v] of mBuf) if(t>=t0&&t<=t1&&v>m) m=v; return m; }
+function median(a){ if(!a||!a.length) return 0; const s=[...a].sort((x,y)=>x-y); return s[Math.floor(s.length/2)]; }
+function motionThresh(){
+  const factor = 1.5 - cfg.vibSens*0.1; // sens 5 -> 1.0, 10 -> 0.5
+  let thr;
+  const mot = calData && calData.mot;
+  if(mot && mot.L && mot.R){
+    const table = median(mot.L.concat(mot.R)), floorM = median(mot.X);
+    thr = (floorM && table>floorM*1.5) ? (table+floorM)/2 : table*0.4;
+  } else thr = mFloor*4;
+  return Math.max(thr*factor, mFloor*2.5);
+}
+
 async function startMic(){
+  await startMotion();
   if(ac){ if(ac.state==='suspended') await ac.resume(); listening=true; return true; }
   try{
     stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
@@ -194,6 +241,7 @@ async function startMic(){
 function drawMeter(){
   const db = 10*Math.log10(level+1e-12);
   $('meterFill').style.width = Math.max(0,Math.min(100,(db+80)*1.6))+'%';
+  $('vmeterFill').style.width = Math.min(100, mLevel/(motionThresh()*2+1e-9)*100)+'%';
   requestAnimationFrame(drawMeter);
 }
 function onAudio(e){
@@ -219,10 +267,17 @@ function features(o){
 }
 function finishOnset(o){
   const f=features(o);
-  if(cal.active){ calAdd(f); return; }
-  const c=classify(f);
-  addPill(c||'?');
-  if(c) handleEvent(c);
+  // wait a moment so motion samples around the sound have arrived
+  setTimeout(()=>{
+    const mp=motionPeak(o.t-150,o.t+120);
+    if(cal.active){ calAdd(f,mp); return; }
+    const thr=motionThresh();
+    $('vibInfo').textContent='vib '+mp.toFixed(2)+' / need '+thr.toFixed(2);
+    if(cfg.vib && motionOK && mp<thr){ addPill('F'); return; } // no table vibration: floor, paddle, other noise
+    const c=classify(f);
+    addPill(c||'?');
+    if(c) handleEvent(c);
+  },150);
 }
 
 // ---------- classification (nearest centroid) ----------
@@ -269,7 +324,7 @@ function endRally(){
 }
 function addPill(c){
   const t=$('trace'), p=document.createElement('span');
-  p.className='pill '+c; p.textContent=c==='X'?'·':c;
+  p.className='pill '+(c==='F'?'X':c); p.textContent=c==='X'?'·':c;
   t.appendChild(p); while(t.children.length>12)t.removeChild(t.firstChild);
 }
 
@@ -278,22 +333,24 @@ const cal={active:false,step:0,samples:{},need:6};
 const calSteps=[
   {c:'L',t:'Bounce on LEFT',d:'Drop the ball on the LEFT half of the table 6 times (spread around the half, about 1 second apart).'},
   {c:'R',t:'Bounce on RIGHT',d:'Now drop the ball on the RIGHT half 6 times.'},
-  {c:'X',t:'Other sounds (optional)',d:'Make 6 non table sounds: tap ball on a paddle, bounce on the floor. Helps the app ignore them. Tap Skip if you like.'}
+  {c:'X',t:'Floor bounces',d:'Drop the ball on the FLOOR next to the table 6 times. This teaches the app the difference between table and floor. Don\'t touch the table.'}
 ];
 async function calStart(){
   if(!(await startMic()))return;
   updateMicBtn();
-  cal.active=true; cal.step=0; cal.samples={L:[],R:[],X:[]};
+  cal.active=true; cal.step=0; cal.samples={L:[],R:[],X:[]}; cal.mot={L:[],R:[],X:[]};
   calShow(); $('calOv').classList.add('show');
 }
 function calShow(){
   const s=calSteps[cal.step];
   $('calTitle').textContent=s.t; $('calText').innerHTML=s.d+'<br><br><small>Tip: lay the phone flat on the table near the net but on one half (about 20 to 40 cm from the net, near the sideline). Do not move it after calibrating.</small>';
   $('calCount').textContent=cal.samples[s.c].length+' / '+cal.need;
-  $('calSkip').style.display = s.c==='X' ? '' : 'none';
+  $('calSkip').style.display = 'none';
 }
-function calAdd(f){
-  const s=calSteps[cal.step]; cal.samples[s.c].push(f);
+function calAdd(f,mp){
+  const s=calSteps[cal.step];
+  if(cal.samples[s.c].length>=cal.need) return;
+  cal.samples[s.c].push(f); cal.mot[s.c].push(mp);
   $('calCount').textContent=cal.samples[s.c].length+' / '+cal.need;
   if(cal.samples[s.c].length>=cal.need) setTimeout(calNext,400);
 }
@@ -304,9 +361,14 @@ function calNext(){
 }
 function calFinish(){
   cal.active=false; $('calOv').classList.remove('show');
-  calData={L:cal.samples.L,R:cal.samples.R,X:cal.samples.X.length>=3?cal.samples.X:undefined};
+  calData={L:cal.samples.L,R:cal.samples.R,X:cal.samples.X.length>=3?cal.samples.X:undefined,mot:cal.mot};
   save('cal',calData); buildModel();
-  setMsg(model?'Calibrated. Ready to play.':'Calibration incomplete');
+  if(!model){ setMsg('Calibration incomplete'); return; }
+  const table=median(cal.mot.L.concat(cal.mot.R)), floorM=median(cal.mot.X);
+  if(!motionOK){ setMsg('Calibrated (no motion sensor, vibration filter off)'); }
+  else if(table < mFloor*2.5 || (floorM && table < floorM*1.3)){
+    setMsg('Table vibration too weak to tell from floor. Try the phone closer to the bounces.');
+  } else setMsg('Calibrated with vibration. Ready to play.');
 }
 
 // ---------- UI wiring ----------
@@ -329,6 +391,7 @@ function syncSettings(){
   $('inSens').value=cfg.sens; $('vSens').textContent=cfg.sens;
   $('inSil').value=cfg.silence; $('vSil').textContent=cfg.silence;
   $('inLock').value=cfg.lockout; $('vLock').textContent=cfg.lockout;
+  $('inVib').value=cfg.vibSens; $('vVib').textContent=cfg.vibSens; $('inVibOn').checked=cfg.vib;
   $('inAuto').checked=cfg.auto; $('inVoice').checked=cfg.voice;
   $('btnFirst').textContent='First server: '+M.players[M.firstServer].name;
 }
@@ -341,6 +404,8 @@ $('setClose').onclick=()=>{
 $('inSens').oninput=e=>{cfg.sens=+e.target.value;$('vSens').textContent=cfg.sens;save('cfg',cfg);};
 $('inSil').oninput=e=>{cfg.silence=+e.target.value;$('vSil').textContent=cfg.silence;save('cfg',cfg);};
 $('inLock').oninput=e=>{cfg.lockout=+e.target.value;$('vLock').textContent=cfg.lockout;save('cfg',cfg);};
+$('inVib').oninput=e=>{cfg.vibSens=+e.target.value;$('vVib').textContent=cfg.vibSens;save('cfg',cfg);};
+$('inVibOn').onchange=e=>{cfg.vib=e.target.checked;save('cfg',cfg);};
 $('inAuto').onchange=e=>{cfg.auto=e.target.checked;save('cfg',cfg);};
 $('inVoice').onchange=e=>{cfg.voice=e.target.checked;save('cfg',cfg);};
 $('btnFirst').onclick=()=>{snapshot();M.firstServer=1-M.firstServer;syncSettings();render();};
